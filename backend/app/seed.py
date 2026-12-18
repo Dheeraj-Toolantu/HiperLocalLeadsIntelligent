@@ -11,9 +11,10 @@ from datetime import timedelta
 from sqlalchemy import select
 
 from .db import Base, SessionLocal, engine
-from .models import BusinessProfile, Keyword, Lead, SavedSearch, Source, Tenant, User, utcnow
+from .models import BusinessProfile, Keyword, Lead, SavedSearch, Source, Tender, Tenant, User, utcnow
 from .security import hash_password
 from .services import ingestion
+from .services import tenders as tender_svc
 from .services.keywords import heuristic_suggestions
 
 DEMO_PASSWORD = "Demo@12345"
@@ -116,6 +117,33 @@ def seed(reset: bool = False) -> None:
                terms_note="Add an API key from Google Cloud Console (YouTube Data API v3).", retention_days=30,
                rate_limit_per_hour=60, quota_daily=500, permission_status="pending",
                config={"region_code": "IN", "relevance_language": "en", "max_videos": 10, "video_lookback_days": 60}),
+        # Tender sources (public procurement notices -> Tenders page)
+        Source(name="Tender notices (demo dataset)", source_type="public_web", connector="demo_tenders",
+               content_kind="tenders", owner="Product", access_method="Fictional tender notices for demonstration",
+               permitted_fields=["text", "timestamp", "url"], purpose_restrictions="Bid discovery only.",
+               terms_note="Fictional dataset for pilot demonstration.", retention_days=365, quota_daily=500,
+               permission_status="approved", legal_review_ref="LR-2026-021 (demo)", review_date=review,
+               config={"anchor": anchor}),
+        Source(name="Government e-procurement RSS feeds", source_type="public_web", connector="rss",
+               content_kind="tenders", owner="Product + Legal",
+               access_method="RSS feeds published by procurement portals; robots.txt checked on every run",
+               permitted_fields=["text", "timestamp", "url"], purpose_restrictions="Bid discovery only.",
+               terms_note="Add the portal's published RSS feed URLs and confirm its terms allow automated reading.",
+               retention_days=365, quota_daily=500, permission_status="pending",
+               config={"urls": ["https://tenders.example.gov.in/rss/latest-tenders.xml"]}),
+        Source(name="Tender aggregator API (licensed)", source_type="licensed_provider", connector="json_api",
+               content_kind="tenders", owner="Procurement",
+               access_method="Subscription API from a tender information service",
+               permitted_fields=["text", "timestamp", "url"], purpose_restrictions="Per subscription terms.",
+               terms_note="Configure the provider's endpoint, key and field mapping (title, authority, reference_no, "
+                          "deadline, estimated_value, emd, location).", retention_days=365, quota_daily=1000,
+               permission_status="pending",
+               config={"url": "https://api.tender-provider.example/v1/tenders", "auth_type": "bearer",
+                       "items_path": "data", "query_param": "q",
+                       "fields": {"ref": "id", "text": ["title", "description"], "published_at": "published_on",
+                                  "url": "notice_url", "title": "title", "authority": "organisation",
+                                  "reference_no": "tender_no", "deadline": "bid_end_date",
+                                  "estimated_value": "estimated_value", "emd": "emd", "location": "location"}}),
     ]
     db.add_all(sources)
     db.flush()
@@ -156,6 +184,14 @@ def seed(reset: bool = False) -> None:
     db.flush()
     ingestion.run_search(db, search, "manual")
     ingestion.run_search(db, search2, "manual")
+
+    # Tender finder: preferences and a first refresh from the demo tender source
+    t.tender_prefs = {"min_value": 500000, "max_value": 20000000, "include_terms": ["office interiors"], "exclude_terms": []}
+    tender_svc.refresh(db, t, "seed")
+    first = db.scalars(select(Tender).where(Tender.tenant_id == t.id).order_by(Tender.fit_score.desc())).first()
+    if first:
+        first.decision, first.owner_id = "shortlisted", owner.id
+        first.notes = [{"by": owner.name, "at": now.isoformat() + "Z", "text": "Check past-experience criteria before the pre-bid meeting."}]
 
     # Some review activity so dashboards and the feedback loop have data
     leads = db.scalars(select(Lead).where(Lead.search_id == search.id, Lead.is_duplicate.is_(False))

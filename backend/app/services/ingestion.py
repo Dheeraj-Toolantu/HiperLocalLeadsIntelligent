@@ -249,6 +249,10 @@ def run_search(db: Session, search: SavedSearch, trigger: str = "manual") -> Sea
         if not ok:
             source_results.append({"source_id": src.id, "source": src.name, "status": "skipped", "reason": reason})
             continue
+        if (src.content_kind or "signals") == "tenders":
+            source_results.append({"source_id": src.id, "source": src.name, "status": "skipped",
+                                   "reason": "Tender source - its notices appear on the Tenders page"})
+            continue
         if src.connector not in CONNECTORS:
             source_results.append({"source_id": src.id, "source": src.name, "status": "skipped",
                                    "reason": "Push-only source (enquiry form / licensed upload) - records arrive on submission"})

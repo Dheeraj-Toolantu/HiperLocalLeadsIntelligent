@@ -12,7 +12,7 @@ from sqlalchemy import select
 from .config import settings
 from .db import Base, SessionLocal, engine
 from .models import SavedSearch, utcnow
-from .routers import admin, auth, compliance, dashboard, keywords, leads, public, searches, sources, workspace
+from .routers import admin, auth, compliance, dashboard, keywords, leads, public, searches, sources, tenders, workspace
 from .services import ingestion
 
 # Logs carry ids and counts only - never post content or contact details.
@@ -35,6 +35,19 @@ def scheduler_tick() -> int:
             except Exception:
                 db.rollback()
                 log.exception("scheduled run failed search=%s", s.id)
+        # tender finder: refresh each active workspace every 12 hours when a tender source is eligible
+        from .models import Tenant
+        from .services import tenders as tender_svc
+        if any(ingestion.source_eligibility(src)[0] for src in tender_svc.tender_sources(db)):
+            for tenant in db.scalars(select(Tenant).where(Tenant.status == "active")).all():
+                if tenders.due_for_refresh(tenant, utcnow()):
+                    try:
+                        res = tender_svc.refresh(db, tenant, "scheduled")
+                        db.commit()
+                        log.info("tender refresh tenant=%s totals=%s", tenant.id, res["totals"])
+                    except Exception:
+                        db.rollback()
+                        log.exception("tender refresh failed tenant=%s", tenant.id)
         # daily retention purge piggybacks on the scheduler
         n = ingestion.purge_expired(db)
         db.commit()
@@ -67,7 +80,7 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_cr
                    allow_methods=["*"], allow_headers=["*"],
                    expose_headers=["X-Export-Rows", "X-Export-Excluded", "Content-Disposition"])
 
-for r in (auth, workspace, keywords, searches, leads, sources, compliance, dashboard, admin, public):
+for r in (auth, workspace, keywords, searches, leads, sources, tenders, compliance, dashboard, admin, public):
     app.include_router(r.router)
 
 

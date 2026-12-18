@@ -37,7 +37,7 @@ export default function SourcesPage() {
           <tbody>
             {sources.map((s) => (
               <tr key={s.id} className={`click ${sel?.id === s.id ? "sel" : ""}`} onClick={() => setSel(s)}>
-                <td><b>{s.name}</b><div className="tiny">{s.connector_label}{s.access_method ? ` · ${s.access_method}` : ""}</div></td>
+                <td><b>{s.name}</b><div className="tiny">{s.content_kind === "tenders" && <Badge tone="info">Tenders</Badge>} {s.connector_label}{s.access_method ? ` · ${s.access_method}` : ""}</div></td>
                 <td className="small">{titleCase(s.source_type)}</td>
                 <td><Badge tone={permTone(s.permission_status)}>{s.permission_status}</Badge>{s.review_date && <div className="tiny">review by {fmtDate(s.review_date).slice(0, 11)}</div>}</td>
                 <td><Badge tone={healthTone(s.health_status)}>{s.health_status}</Badge>{!s.eligible && <div className="tiny" style={{ maxWidth: 200 }}>{s.eligibility_reason}</div>}</td>

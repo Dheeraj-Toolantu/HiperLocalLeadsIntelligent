@@ -60,7 +60,9 @@ export function AddSourceForm({ onDone, onCancel }: { onDone: (s: any) => void; 
   const [cfg, setCfg] = useState<Record<string, string>>({});
   const [secret, setSecret] = useState("");
   const [fields, setFields] = useState<string[]>([]);
+  const [kind, setKind] = useState("signals");
   const { err, busy, run } = useAsync();
+  const tenderCapable = ["rss", "json_api", "webhook"].includes(key);
   useEffect(() => {
     if (!spec) return;
     setFields(spec.default_permitted_fields);
@@ -81,6 +83,14 @@ export function AddSourceForm({ onDone, onCancel }: { onDone: (s: any) => void; 
           <span className="tiny">{spec.description}</span>
         </label>
         <label className="field"><span>Name *</span><input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+        {tenderCapable && (
+          <label className="field"><span>Used for</span>
+            <select value={kind} onChange={(e) => setKind(e.target.value)}>
+              <option value="signals">Demand signals (lead inbox)</option>
+              <option value="tenders">Tender notices (Open tenders page)</option>
+            </select>
+          </label>
+        )}
         {spec.needs_secret && (
           <label className="field"><span>{spec.secret_label} *</span>
             <input type="password" autoComplete="new-password" value={secret} onChange={(e) => setSecret(e.target.value)} />
@@ -107,7 +117,7 @@ export function AddSourceForm({ onDone, onCancel }: { onDone: (s: any) => void; 
       </div>
       <div className="row" style={{ marginTop: 12 }}>
         <button className="btn primary" disabled={busy || !f.name || (spec.needs_secret && !secret)} onClick={() => run(async () => {
-          onDone(await api("/sources", { body: { ...f, connector: key, config: cfg, secret, permitted_fields: fields } }));
+          onDone(await api("/sources", { body: { ...f, connector: key, config: cfg, secret, permitted_fields: fields, content_kind: tenderCapable ? kind : "signals" } }));
         })}>Create source (pending)</button>
         <button className="btn" onClick={onCancel}>Cancel</button>
       </div>

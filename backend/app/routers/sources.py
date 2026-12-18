@@ -34,6 +34,7 @@ class SourceIn(BaseModel):
     name: str = Field(min_length=2, max_length=200)
     source_type: str = ""
     connector: str
+    content_kind: str = "signals"  # signals | tenders
     secret: str = ""  # write-only credential, stored encrypted
     owner: str = ""
     access_method: str = ""
@@ -145,6 +146,10 @@ def create_source(body: SourceIn, user: User = Depends(require("sources.manage")
         raise HTTPException(400, "Invalid source type")
     data["config"] = _validate_config(body.connector, body.config)
     data["review_date"] = _naive_utc(data.get("review_date"))
+    if body.content_kind not in ("signals", "tenders"):
+        raise HTTPException(400, "content_kind must be 'signals' or 'tenders'")
+    if body.content_kind == "tenders" and body.connector not in ("rss", "json_api", "webhook"):
+        raise HTTPException(400, "Tender sources use the RSS, JSON API or webhook connector")
     # New sources always start pending - collection requires an explicit approval (legal/platform review).
     s = Source(**data, permission_status="pending", health_status="blocked",
                secret_enc=encrypt(body.secret.strip()) if body.secret.strip() else None)
@@ -261,7 +266,9 @@ async def webhook(sid: int, request: Request, db: Session = Depends(get_db)):
                           published_at=connectors.parse_time(r.get("published_at")),
                           url=(str(r["url"])[:1000] if r.get("url") else None),
                           author_ref=(str(r["author_ref"])[:300] if r.get("author_ref") else None),
-                          signal_type=str(r.get("signal_type") or "post")[:30], received_at=now))
+                          signal_type=str(r.get("signal_type") or "post")[:30], received_at=now,
+                          extra={k: v for k, v in r.items() if k not in
+                                 ("ref", "text", "published_at", "url", "author_ref", "signal_type")} or None))
         db.flush()
         s.quota_used_today += 1
         counts["accepted"] += 1

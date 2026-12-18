@@ -31,6 +31,9 @@ class Tenant(Base):
     plan: Mapped[str] = mapped_column(String(30), default="pilot")
     status: Mapped[str] = mapped_column(String(20), default="active")  # active | suspended
     scoring_weights: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Tender finder preferences: {min_value, max_value, include_terms, exclude_terms}
+    tender_prefs: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    tenders_refreshed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -111,6 +114,8 @@ class Source(Base):
     last_error_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error_count: Mapped[int] = mapped_column(Integer, default=0)
     config: Mapped[dict] = mapped_column(JSON, default=dict)
+    # What the source feeds: "signals" (demand posts -> leads) or "tenders" (public procurement notices)
+    content_kind: Mapped[str] = mapped_column(String(20), default="signals")
     # Credential (API key / client secret / webhook signing secret) - Fernet-encrypted, never returned by the API
     secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Hourly request budget window (rate_limit_per_hour)
@@ -132,6 +137,7 @@ class SourceItem(Base):
     url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     author_ref: Mapped[str | None] = mapped_column(String(300), nullable=True)
     signal_type: Mapped[str] = mapped_column(String(30), default="post")
+    extra: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     received_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
@@ -362,3 +368,52 @@ class ExportRecord(Base):
     excluded_count: Mapped[int] = mapped_column(Integer, default=0)
     filters: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Tender(Base):
+    """A public procurement notice that matches the workspace's offerings (tender finder)."""
+
+    __tablename__ = "tenders"
+    __table_args__ = (UniqueConstraint("tenant_id", "source_id", "source_ref"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    source_id: Mapped[int | None] = mapped_column(ForeignKey("sources.id"), nullable=True)
+    source_ref: Mapped[str] = mapped_column(String(300))
+    entry_method: Mapped[str] = mapped_column(String(20), default="source")  # source | upload | manual
+    title: Mapped[str] = mapped_column(String(500))
+    authority: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    reference_no: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    description: Mapped[str] = mapped_column(Text, default="")
+    document_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    structured: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # structured fields as supplied
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    matched_terms: Mapped[list] = mapped_column(JSON, default=list)
+    work_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    # Location (only from the notice text or a structured field - never guessed)
+    location_text: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    locality: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    pin: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    pin_status: Mapped[str] = mapped_column(String(20), default="none")
+    distance_km: Mapped[float | None] = mapped_column(Float, nullable=True)
+    within_service_area: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # Money and dates (only when stated)
+    estimated_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    value_text: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    emd_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    emd_text: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    deadline: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    deadline_text: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    # Explainable fit
+    fit_score: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    fit_label: Mapped[str] = mapped_column(String(30), default="Weak fit")
+    fit_factors: Mapped[list] = mapped_column(JSON, default=list)
+    fit_explanation: Mapped[str] = mapped_column(Text, default="")
+    review_reasons: Mapped[list] = mapped_column(JSON, default=list)
+    # Workflow
+    decision: Mapped[str] = mapped_column(String(30), default="new", index=True)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    notes: Mapped[list] = mapped_column(JSON, default=list)
+    retrieved_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)

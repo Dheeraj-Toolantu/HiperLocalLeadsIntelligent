@@ -60,6 +60,27 @@ Public pages (no login): `/enquiry/<tenant-slug>` consented enquiry form and `/o
 | `AI_PROVIDER` | `heuristic` | `anthropic` to use Claude (needs Anthropic credentials) |
 | `ENABLE_SCHEDULER` | `true` | Runs scheduled searches, source health refresh and retention purge |
 
+## Open tenders
+
+The **Open tenders** page lists public procurement notices for interior work, ranked by a fit score out of 100:
+scope match (35), location against the business profile's service areas (25), time left to bid (20) and contract
+value against the workspace's preferred range (20). Each score shows its factors. Deadline, estimated value, EMD,
+reference number, authority and location are taken only from what the notice states; a missing deadline is
+shown as "not stated" and flagged for review, never estimated. Out-of-scope notices (roads, medical supplies,
+manpower, and any exclude terms you set) are skipped.
+
+Tenders arrive from:
+
+- **Tender sources in the registry.** Add an RSS, JSON API or webhook source with "Used for: Tender notices".
+  Use RSS feeds that procurement portals publish, or a tender information service you subscribe to. Map its
+  fields (`title`, `authority`, `reference_no`, `deadline`, `estimated_value`, `emd`, `location`) in the JSON
+  API connector. Approved tender sources are checked every 12 hours, or on demand with "Check for new tenders".
+- **CSV import**, for exports from portals whose terms allow it.
+- **Manual entry**, for notices the team finds itself.
+
+The team records a bid decision (shortlisted, preparing bid, submitted, won, lost, no bid), an owner and notes,
+and can export the list to CSV. Portals that protect their listings with CAPTCHAs or logins are not scraped.
+
 ## Connecting real sources
 
 Sign in as the platform administrator and open **Source registry → + Add source**. Each new source starts as

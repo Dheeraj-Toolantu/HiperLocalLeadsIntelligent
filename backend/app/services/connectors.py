@@ -216,6 +216,18 @@ def fetch_demo(ctx: FetchContext) -> list[SignalItem]:
     return items
 
 
+def fetch_demo_tenders(ctx: FetchContext) -> list[SignalItem]:
+    anchor = datetime.fromisoformat(ctx.cfg["anchor"])
+    items = []
+    for ref, hours, deadline_days, text in demo_corpus.TENDERS:
+        pub = anchor - timedelta(hours=hours)
+        deadline = (anchor + timedelta(days=deadline_days)).strftime("%d-%m-%Y 15:00") if deadline_days is not None else ""
+        items.append(SignalItem(ref=ref, text=text.format(deadline=deadline), published_at=pub,
+                                url=demo_corpus.TENDER_BASE + ref, signal_type="tender",
+                                extra={"title": text.split(". ")[0]}))
+    return items
+
+
 # ---------------------------------------------------------------- RSS / Atom
 
 _ATOM = "{http://www.w3.org/2005/Atom}"
@@ -279,7 +291,7 @@ def fetch_rss(ctx: FetchContext) -> list[SignalItem]:
             if not text:
                 continue
             items.append(SignalItem(ref=e["id"][:290], text=text[:4000], published_at=pub, url=e["link"],
-                                    author_ref=(e["author"] or None)))
+                                    author_ref=(e["author"] or None), extra={"title": e["title"]}))
     return items
 
 
@@ -404,6 +416,9 @@ def _auth(ctx: FetchContext) -> tuple[dict, dict, Any]:
     return headers, params, auth
 
 
+STANDARD_FIELDS = ("ref", "text", "published_at", "url", "author_ref")
+
+
 def fetch_json_api(ctx: FetchContext) -> list[SignalItem]:
     cfg = ctx.cfg
     url = cfg.get("url", "")
@@ -446,9 +461,12 @@ def fetch_json_api(ctx: FetchContext) -> list[SignalItem]:
                 continue
             author = get_path(row, fmap["author_ref"]) if fmap.get("author_ref") else None
             link = get_path(row, fmap["url"]) if fmap.get("url") else None
+            # Any other mapped field (e.g. title, authority, deadline, estimated_value, emd, location) travels as extra
+            extra = {k: get_path(row, path) for k, path in fmap.items()
+                     if k not in STANDARD_FIELDS and isinstance(path, str) and get_path(row, path) not in (None, "")}
             items.append(SignalItem(ref=str(ref)[:290], text=_strip_html(text)[:4000], published_at=pub,
                                     url=str(link) if link else None, author_ref=str(author) if author else None,
-                                    signal_type=cfg.get("signal_type", "post")))
+                                    signal_type=cfg.get("signal_type", "post"), extra=extra))
         cursor = get_path(body, cfg["next_path"]) if cfg.get("next_path") else None
         if not cursor:
             break
@@ -463,7 +481,7 @@ def fetch_webhook_buffer(ctx: FetchContext) -> list[SignalItem]:
     rows = ctx.db.scalars(select(SourceItem).where(
         SourceItem.source_id == ctx.src.id, SourceItem.received_at >= ctx.since)).all()
     return [SignalItem(ref=r.ref, text=r.text, published_at=r.published_at, url=r.url, author_ref=r.author_ref,
-                       signal_type=r.signal_type) for r in rows
+                       signal_type=r.signal_type, extra=r.extra or {}) for r in rows
             if not (r.published_at and r.published_at < ctx.since)]
 
 
@@ -527,7 +545,8 @@ REGISTRY: dict[str, ConnectorSpec] = {s.key: s for s in [
                        _f("auth_header", "Auth header name", placeholder="X-API-Key"),
                        _f("auth_param", "Auth query parameter", placeholder="api_key"),
                        _f("items_path", "Items path", help="Dotted path to the list of results, e.g. data.results"),
-                       _f("fields", "Field mapping", "json", "JSON: ref, text (path or list), published_at, url, author_ref",
+                       _f("fields", "Field mapping", "json", "JSON: ref, text (path or list), published_at, url, author_ref. "
+                          "For tenders also: title, authority, reference_no, deadline, estimated_value, emd, location",
                           placeholder='{"ref":"id","text":["title","body"],"published_at":"created_at","url":"link"}'),
                        _f("query_param", "Query parameter", placeholder="q"),
                        _f("since_param", "Since parameter", placeholder="from"),
@@ -543,6 +562,8 @@ REGISTRY: dict[str, ConnectorSpec] = {s.key: s for s in [
         terms_hint="Record the licence reference. Items are kept only for the source's retention period."),
     ConnectorSpec("demo_corpus", "Demo dataset (fictional)", fetch_demo, "public_web", False,
                   description="Built-in fictional posts for demonstrations."),
+    ConnectorSpec("demo_tenders", "Demo tender notices (fictional)", fetch_demo_tenders, "public_web", False,
+                  description="Built-in fictional tender notices for demonstrations."),
     ConnectorSpec("enquiry_form", "First-party enquiry form", None, "first_party_form", False,
                   description="Voluntary submissions with notice and consent (push-only)."),
     ConnectorSpec("upload", "Licensed file upload", None, "licensed_upload", False,

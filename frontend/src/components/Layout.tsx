@@ -19,6 +19,7 @@ export default function Layout() {
               {can("leads.view") && <NavLink to="/leads">☰ Lead inbox</NavLink>}
               {(can("searches.edit") || can("leads.view")) && <NavLink to="/searches">⌕ Saved searches</NavLink>}
               {can("dashboard.view") && <NavLink to="/map">◎ Demand map</NavLink>}
+              {can("leads.view") && <NavLink to="/tenders">▤ Open tenders</NavLink>}
               <div className="nav-section">Configure</div>
               <NavLink to="/profile">◧ Business profile</NavLink>
               <NavLink to="/keywords">✎ Keyword assistant</NavLink>

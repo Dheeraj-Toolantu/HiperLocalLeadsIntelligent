@@ -15,6 +15,7 @@ import SettingsPage from "./pages/Settings";
 import TuningPage from "./pages/Tuning";
 import AdminPage from "./pages/Admin";
 import MapPage from "./pages/MapPage";
+import TendersPage from "./pages/Tenders";
 import { EnquiryPage, OptOutPage } from "./pages/Public";
 import "./styles.css";
 
@@ -49,6 +50,8 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
             <Route path="/leads/:id" element={<LeadsPage />} />
             <Route path="/searches" element={<SearchesPage />} />
             <Route path="/map" element={<MapPage />} />
+            <Route path="/tenders" element={<TendersPage />} />
+            <Route path="/tenders/:id" element={<TendersPage />} />
             <Route path="/keywords" element={<KeywordsPage />} />
             <Route path="/profile" element={<ProfilePage />} />
             <Route path="/sources" element={<SourcesPage />} />

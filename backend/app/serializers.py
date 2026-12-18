@@ -147,6 +147,7 @@ def source_dict(s: Source, include_config: bool = False) -> dict:
         "searchable": bool(REGISTRY.get(s.connector) and REGISTRY[s.connector].fetch),
         "connector_label": REGISTRY[s.connector].label if s.connector in REGISTRY else s.connector,
         "has_secret": bool(s.secret_enc),
+        "content_kind": s.content_kind or "signals",
         "requests_this_hour": s.rate_requests or 0,
     }
     if include_config:

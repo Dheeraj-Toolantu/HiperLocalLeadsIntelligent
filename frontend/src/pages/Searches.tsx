@@ -23,7 +23,7 @@ export default function SearchesPage() {
   const load = () => api("/searches").then((r) => setSearches(r.searches));
   useEffect(() => {
     load();
-    api("/sources").then((r) => setSources(r.sources)).catch(() => {});
+    api("/sources").then((r) => setSources(r.sources.filter((x: any) => x.content_kind !== "tenders"))).catch(() => {});
     api("/keywords").then((r) => setKeywords(r.keywords));
     api("/reference/geography").then(setGeo);
   }, []);
