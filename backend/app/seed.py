@@ -144,6 +144,15 @@ def seed(reset: bool = False) -> None:
                                   "url": "notice_url", "title": "title", "authority": "organisation",
                                   "reference_no": "tender_no", "deadline": "bid_end_date",
                                   "estimated_value": "estimated_value", "emd": "emd", "location": "location"}}),
+        Source(name="Facebook Page & Instagram (Wakad Interiors)", source_type="official_api", connector="meta_graph",
+               owner_tenant_id=t.id, owner="Wakad Interiors Studio",
+               access_method="Meta Graph API with the business's own Page access token",
+               permitted_fields=["text", "timestamp", "url"],
+               purpose_restrictions="Comments on the business's own posts; reply on Facebook / Instagram.",
+               terms_note="Connect the Page ID, Instagram Business account ID and a Page access token. "
+                          "Hashtag search needs Meta's Instagram Public Content Access review.",
+               retention_days=30, quota_daily=500, permission_status="pending",
+               config={"modes": ["page_comments", "ig_comments"], "posts_per_run": 25, "api_version": "v23.0"}),
     ]
     db.add_all(sources)
     db.flush()

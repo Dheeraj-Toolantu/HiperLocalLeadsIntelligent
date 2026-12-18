@@ -248,3 +248,83 @@ def test_parse_time_formats():
     assert connectors.parse_time(1749528000) == datetime(2025, 6, 10, 4)
     assert connectors.parse_time("nonsense") is None
     assert time.time() > 0
+
+
+# ---------------------------------------------------------------- Meta Graph (Facebook Page / Instagram)
+
+def _meta_routes(routes):
+    G = "graph.facebook.com/v23.0"
+    recent = ISO(NOW - timedelta(hours=3)).replace("Z", "+0000")
+    routes[f"GET {G}/111/posts"] = lambda r: httpx.Response(200, json={"data": [
+        {"id": "111_1", "message": "Before & after: 2BHK modular kitchen in Wakad", "permalink_url": "https://facebook.example/p1"}]})
+    routes[f"GET {G}/111_1/comments"] = lambda r: httpx.Response(200, json={"data": [
+        {"id": "c1", "message": "Price for a similar kitchen in Baner, Pune? We get possession next month",
+         "created_time": recent, "from": {"id": "999"}},
+        {"id": "c2", "message": "Thanks! Sent you a message", "created_time": recent, "from": {"id": "111"}},
+        {"id": "c3", "message": "price?", "created_time": recent, "from": {"id": "998"}}]})
+    routes[f"GET {G}/178/media"] = lambda r: httpx.Response(200, json={"data": [
+        {"id": "m1", "caption": "Wardrobe project", "permalink": "https://instagram.example/p/m1", "comments_count": 1},
+        {"id": "m2", "caption": "No comments here", "permalink": "https://instagram.example/p/m2", "comments_count": 0}]})
+    routes[f"GET {G}/m1/comments"] = lambda r: httpx.Response(200, json={"data": [
+        {"id": "ic1", "text": "Do you do wardrobes in Hinjewadi? Need it within 3 weeks", "timestamp": recent,
+         "from": {"id": "555"}}]})
+    routes[f"GET {G}/ig_hashtag_search"] = lambda r: httpx.Response(200, json={"data": [{"id": "h1"}]})
+    routes[f"GET {G}/h1/recent_media"] = lambda r: httpx.Response(200, json={"data": [
+        {"id": "hm1", "caption": "Looking for interior designer for new flat in Kharadi #puneinteriors",
+         "timestamp": recent, "permalink": "https://instagram.example/p/hm1"}]})
+
+
+def _wakad_tenant_id(client, admin):
+    return next(t["id"] for t in client.get("/api/admin/overview", headers=admin).json()["tenants"]
+                if t["slug"].startswith("wakad"))
+
+
+def test_meta_comments_and_hashtags(client, admin, owner, mock_http):
+    routes, log = mock_http
+    _meta_routes(routes)
+    body = dict(name="Our Page + Instagram", connector="meta_graph", secret="EAAG-page-token",
+                config={"page_id": "111", "ig_user_id": "178", "modes": "page_comments\nig_comments\nig_hashtags",
+                        "hashtags": "#puneinteriors"})
+    r = client.post("/api/sources", headers=admin, json=body)
+    assert r.status_code == 400 and "workspace" in r.text  # an own channel must belong to one workspace
+    s = _create(client, admin, owner_tenant_id=_wakad_tenant_id(client, admin), **body)
+    t = client.post(f"/api/sources/{s['id']}/test", headers=admin, json={}).json()
+    assert t["ok"], t
+    assert t["fetched"] == 4  # c1, c3, ic1, hm1 - the Page's own reply is skipped
+    assert all("access_token" not in str(req.url) and req.headers["authorization"] == "Bearer EAAG-page-token"
+               for req in log)
+
+    _approve(client, admin, s["id"])
+    srch = client.post("/api/searches", headers=owner, json={
+        "name": "Own channels", "offering": "Interior design", "source_ids": [s["id"]],
+        "include_phrases": ["interior designer"], "city": "Pune", "date_range_days": 7, "min_score": 0}).json()
+    run = client.post(f"/api/searches/{srch['id']}/run", headers=owner).json()
+    assert run["source_results"][0]["status"] == "ok", run
+    items = client.get("/api/leads", headers=owner, params={"search_id": srch["id"]}).json()["items"]
+    texts = {i["evidence"] for i in items}
+    assert "price?" in texts  # relevant by context: a comment on the business's own post
+    lead = next(i for i in items if i["evidence"].startswith("Price for a similar kitchen"))
+    detail = client.get(f"/api/leads/{lead['id']}", headers=owner).json()
+    ctx = detail["extraction"]["source_context"]
+    assert ctx["own_channel"] and ctx["channel"] == "Facebook Page" and "modular kitchen" in ctx["post"]
+    assert lead["locality"] == "Baner" and not lead.get("business_contact")
+
+
+def test_meta_source_is_private_to_its_workspace(client, admin):
+    s = _create(client, admin, name="Private page", connector="meta_graph", secret="tok",
+                owner_tenant_id=_wakad_tenant_id(client, admin),
+                config={"page_id": "111", "modes": "page_comments"})
+    other = login(client, "owner@other.example.com")
+    assert s["id"] not in {x["id"] for x in client.get("/api/sources", headers=other).json()["sources"]}
+    wakad = login(client, "owner@wakadinteriors.example.com")
+    assert s["id"] in {x["id"] for x in client.get("/api/sources", headers=wakad).json()["sources"]}
+
+
+def test_meta_invalid_token_blocks(client, admin, mock_http):
+    routes, log = mock_http
+    routes["GET graph.facebook.com/v23.0/111/posts"] = lambda r: httpx.Response(
+        400, json={"error": {"message": "Error validating access token", "type": "OAuthException", "code": 190}})
+    s = _create(client, admin, name="Expired token", connector="meta_graph", secret="old",
+                owner_tenant_id=_wakad_tenant_id(client, admin), config={"page_id": "111", "modes": "page_comments"})
+    t = client.post(f"/api/sources/{s['id']}/test", headers=admin, json={}).json()
+    assert t["blocked"] and "190" in t["error"] and len(log) == 1

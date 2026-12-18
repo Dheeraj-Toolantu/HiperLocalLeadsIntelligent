@@ -256,6 +256,12 @@ function LeadDetail({ id, users, onChange, onClose }: { id: string; users: any[]
       {tab === "evidence" && (
         <div className="stack">
           {l.deidentified ? <Notice tone="warn">This record has been de-identified.</Notice> : <div className="evidence">“{l.evidence}”</div>}
+          {!l.deidentified && l.extraction?.source_context && (
+            <div className="small muted">
+              {l.extraction.source_context.own_channel ? "Comment on your " : "From "}{l.extraction.source_context.channel}
+              {l.extraction.source_context.post && <> post: <i>“{l.extraction.source_context.post}”</i></>}
+            </div>
+          )}
           <div className="kv">
             <div>Source</div><div>{l.source.name} <span className="tiny">({titleCase(l.source.type)})</span></div>
             <div>Source reference</div><div>{l.source_url ? <a href={l.source_url} target="_blank" rel="noreferrer">Open source ↗</a> : <span className="mono">{l.source_ref}</span>}{!l.source_url && <span className="tiny"> (URL not permitted/available)</span>}</div>

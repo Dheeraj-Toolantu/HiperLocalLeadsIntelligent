@@ -35,6 +35,7 @@ class SourceIn(BaseModel):
     source_type: str = ""
     connector: str
     content_kind: str = "signals"  # signals | tenders
+    owner_tenant_id: int | None = None  # required for a workspace's own channels (meta_graph)
     secret: str = ""  # write-only credential, stored encrypted
     owner: str = ""
     access_method: str = ""
@@ -81,6 +82,8 @@ class PermissionIn(BaseModel):
 def list_sources(user: User = Depends(require("sources.view")), db: Session = Depends(get_db)):
     out = []
     for s in db.scalars(select(Source).order_by(Source.id)).all():
+        if s.owner_tenant_id is not None and user.tenant_id is not None and s.owner_tenant_id != user.tenant_id:
+            continue  # another workspace's own channel
         ingestion.refresh_source_state(db, s)
         d = source_dict(s, include_config=has_perm(user, "sources.manage"))
         out.append(d)
@@ -146,6 +149,9 @@ def create_source(body: SourceIn, user: User = Depends(require("sources.manage")
         raise HTTPException(400, "Invalid source type")
     data["config"] = _validate_config(body.connector, body.config)
     data["review_date"] = _naive_utc(data.get("review_date"))
+    if body.connector == "meta_graph":
+        if not body.owner_tenant_id or not db.get(Tenant, body.owner_tenant_id):
+            raise HTTPException(400, "Choose the workspace that owns this Facebook Page / Instagram account")
     if body.content_kind not in ("signals", "tenders"):
         raise HTTPException(400, "content_kind must be 'signals' or 'tenders'")
     if body.content_kind == "tenders" and body.connector not in ("rss", "json_api", "webhook"):
@@ -199,6 +205,8 @@ def test_connection(sid: int, body: TestIn, user: User = Depends(require("source
     revoked or disabled source.
     """
     s = _get(db, sid)
+    if s.owner_tenant_id is not None and user.tenant_id is not None and s.owner_tenant_id != user.tenant_id:
+        raise HTTPException(404, "Source not found")
     if s.connector not in connectors.CONNECTORS:
         raise HTTPException(400, "This source is push-only - there is nothing to fetch")
     if not s.enabled or s.permission_status == "revoked":

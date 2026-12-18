@@ -392,6 +392,130 @@ def fetch_youtube(ctx: FetchContext) -> list[SignalItem]:
     return items
 
 
+# ---------------------------------------------------------------- Meta Graph API (Facebook Page / Instagram)
+
+def _graph_get(ctx: FetchContext, url: str, params: dict | None = None) -> dict:
+    """Graph API GET with the token in an Authorization header (kept out of URLs and logs)."""
+    r = ctx.get(url, params=params, ok_statuses=(400,),
+                headers={"Authorization": f"Bearer {ctx.secret}"})
+    body = r.json() if r.content else {}
+    err = body.get("error") if isinstance(body, dict) else None
+    if err:
+        code = err.get("code")
+        msg = f"Meta Graph API error {code}: {err.get('message', '')}"[:300]
+        if code in (190, 102, 10, 200, 3) or (isinstance(code, int) and 200 <= code < 300):
+            raise SourceBlocked(msg + " - check the access token and app permissions; not bypassed")
+        if code in (4, 17, 32, 613, 80001, 80002, 80006):
+            raise SourceBlocked(msg + " - Meta rate limit reached; collection resumes next run")
+        raise ValueError(msg)
+    usage = r.headers.get("x-app-usage") or r.headers.get("x-business-use-case-usage")
+    if usage:
+        try:
+            nums = re.findall(r'"(?:call_count|total_cputime|total_time)"\s*:\s*(\d+)', usage)
+            if nums and max(int(n) for n in nums) >= 90:
+                ctx.notes.append("Meta app usage above 90% - stopping early this run")
+                body["_stop"] = True
+        except ValueError:
+            pass
+    return body
+
+
+def _graph_pages(ctx: FetchContext, url: str, params: dict, max_pages: int) -> list[dict]:
+    rows: list[dict] = []
+    body = _graph_get(ctx, url, params)
+    for _ in range(max_pages):
+        rows.extend(body.get("data") or [])
+        nxt = get_path(body, "paging.next")
+        if not nxt or body.get("_stop"):
+            break
+        body = _graph_get(ctx, nxt)  # 'next' already carries the query
+    return rows
+
+
+def fetch_meta(ctx: FetchContext) -> list[SignalItem]:
+    cfg = ctx.cfg
+    if not ctx.secret:
+        raise SourceBlocked("Meta access token is not configured")
+    base = f"https://graph.facebook.com/{cfg.get('api_version') or 'v23.0'}"
+    modes = cfg.get("modes") or ["page_comments", "ig_comments"]
+    per_run = min(int(cfg.get("posts_per_run") or 25), 100)
+    pages = max(1, min(int(cfg.get("max_pages") or 2), 10))
+    since_unix = int(ctx.since.replace(tzinfo=timezone.utc).timestamp())
+    page_id, ig_id = str(cfg.get("page_id") or "").strip(), str(cfg.get("ig_user_id") or "").strip()
+    items: list[SignalItem] = []
+
+    if "page_comments" in modes:
+        if not page_id:
+            raise SourceBlocked("Facebook Page ID is not configured")
+        posts = _graph_pages(ctx, f"{base}/{page_id}/posts",
+                             {"fields": "id,message,created_time,permalink_url", "limit": per_run}, 1)
+        for post in posts:
+            comments = _graph_pages(ctx, f"{base}/{post['id']}/comments",
+                                    {"fields": "id,message,created_time,permalink_url,from{id}",
+                                     "filter": "stream", "order": "reverse_chronological",
+                                     "since": since_unix, "limit": 100}, pages)
+            for c in comments:
+                if get_path(c, "from.id") == page_id:
+                    continue  # the business's own replies
+                text = (c.get("message") or "").strip()
+                pub = parse_time(c.get("created_time"))
+                if not text or (pub and pub < ctx.since):
+                    continue
+                items.append(SignalItem(
+                    ref=f"fb:{c['id']}", text=text[:4000], published_at=pub,
+                    url=c.get("permalink_url") or post.get("permalink_url"),
+                    author_ref=f"fb:{get_path(c, 'from.id')}" if get_path(c, "from.id") else None,
+                    signal_type="comment",
+                    extra={"own_channel": True, "channel": "Facebook Page",
+                           "post_context": (post.get("message") or "")[:300]}))
+
+    if "ig_comments" in modes or "ig_hashtags" in modes:
+        if not ig_id:
+            raise SourceBlocked("Instagram Business account ID is not configured")
+
+    if "ig_comments" in modes:
+        media = _graph_pages(ctx, f"{base}/{ig_id}/media",
+                             {"fields": "id,caption,timestamp,permalink,comments_count", "limit": per_run}, 1)
+        for m in media:
+            if not m.get("comments_count"):
+                continue
+            comments = _graph_pages(ctx, f"{base}/{m['id']}/comments",
+                                    {"fields": "id,text,timestamp,from", "limit": 50}, pages)
+            for c in comments:
+                if get_path(c, "from.id") == ig_id:
+                    continue
+                text = (c.get("text") or "").strip()
+                pub = parse_time(c.get("timestamp"))
+                if not text or (pub and pub < ctx.since):
+                    continue
+                items.append(SignalItem(
+                    ref=f"ig:{c['id']}", text=text[:4000], published_at=pub, url=m.get("permalink"),
+                    author_ref=f"ig:{get_path(c, 'from.id')}" if get_path(c, "from.id") else None,
+                    signal_type="comment",
+                    extra={"own_channel": True, "channel": "Instagram",
+                           "post_context": (m.get("caption") or "")[:300]}))
+
+    if "ig_hashtags" in modes:
+        tags = [t.strip().lstrip("#") for t in cfg.get("hashtags") or [] if t.strip()]
+        if not tags:
+            raise SourceBlocked("No hashtags configured")
+        for tag in tags[:30]:  # Meta allows 30 unique hashtags per account per 7 days
+            found = _graph_get(ctx, f"{base}/ig_hashtag_search", {"user_id": ig_id, "q": tag}).get("data") or []
+            if not found:
+                continue
+            media = _graph_pages(ctx, f"{base}/{found[0]['id']}/recent_media",
+                                 {"user_id": ig_id, "fields": "id,caption,timestamp,permalink", "limit": 50}, pages)
+            for m in media:
+                text = (m.get("caption") or "").strip()
+                pub = parse_time(m.get("timestamp"))
+                if not text or (pub and pub < ctx.since):
+                    continue
+                items.append(SignalItem(ref=f"ig:{m['id']}", text=text[:4000], published_at=pub,
+                                        url=m.get("permalink"), signal_type="post",
+                                        extra={"channel": f"Instagram #{tag}"}))
+    return items
+
+
 # ---------------------------------------------------------------- generic JSON API (licensed providers)
 
 def _auth(ctx: FetchContext) -> tuple[dict, dict, Any]:
@@ -537,6 +661,24 @@ REGISTRY: dict[str, ConnectorSpec] = {s.key: s for s in [
         terms_hint="YouTube API Services Terms: stored API data must be refreshed or deleted within 30 days.",
         default_retention_days=30),
     ConnectorSpec(
+        "meta_graph", "Facebook Page & Instagram (Meta Graph API)", fetch_meta, "official_api", True,
+        "Page access token",
+        description="Comments on your own Facebook Page and Instagram Business posts, and (after Meta app review) "
+                    "recent public Instagram posts for chosen hashtags. Belongs to one workspace.",
+        config_fields=[_f("page_id", "Facebook Page ID", placeholder="1234567890"),
+                       _f("ig_user_id", "Instagram Business account ID", placeholder="1784…"),
+                       _f("modes", "What to collect", "list",
+                          "One per line: page_comments, ig_comments, ig_hashtags", True,
+                          "page_comments\nig_comments"),
+                       _f("hashtags", "Hashtags", "list", "For ig_hashtags. Max 30 different hashtags per 7 days.",
+                          placeholder="puneinteriors\nwakadhomes"),
+                       _f("posts_per_run", "Recent posts to check", "number", "Default 25"),
+                       _f("api_version", "Graph API version", placeholder="v23.0")],
+        default_permitted_fields=["text", "timestamp", "url"],
+        terms_hint="Meta Platform Terms. Page and Instagram comments need pages_read_engagement / "
+                   "instagram_manage_comments; hashtag search needs Instagram Public Content Access (app review).",
+        default_retention_days=30),
+    ConnectorSpec(
         "json_api", "Licensed provider (JSON API)", fetch_json_api, "licensed_provider", True, "API key / token",
         description="Any social listening or data provider you hold a licence for, mapped with JSON paths.",
         config_fields=[_f("url", "Endpoint URL", required=True, placeholder="https://api.provider.com/v1/mentions"),
@@ -571,7 +713,7 @@ REGISTRY: dict[str, ConnectorSpec] = {s.key: s for s in [
 ]}
 
 CONNECTORS = {k: s.fetch for k, s in REGISTRY.items() if s.fetch is not None}
-CREATABLE = ("rss", "reddit_api", "youtube_api", "json_api", "webhook", "enquiry_form", "upload")
+CREATABLE = ("rss", "reddit_api", "youtube_api", "meta_graph", "json_api", "webhook", "enquiry_form", "upload")
 
 
 def spec_dict(s: ConnectorSpec) -> dict:
