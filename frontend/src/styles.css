@@ -76,6 +76,10 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #9cc0f5; border-c
 input[type=checkbox] { width: auto; }
 textarea { min-height: 80px; resize: vertical; }
 .field { margin-bottom: 12px; }
+label.field { margin-bottom: 0; }
+label.field > span:first-child { display: block; margin-bottom: 4px; }
+label.field > .tiny { display: block; font-weight: 400; margin-top: 3px; }
+label.field textarea { min-height: 56px; }
 .check { display: flex; gap: 8px; align-items: flex-start; font-weight: 400; color: var(--text); font-size: 13px; }
 .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 7px; border: 1px solid #cfd4dc; background: #fff; color: var(--text); font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .btn:hover { background: #f2f4f7; }

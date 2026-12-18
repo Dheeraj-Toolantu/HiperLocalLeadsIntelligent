@@ -13,41 +13,18 @@ from __future__ import annotations
 import hashlib
 import re
 import time
-import urllib.robotparser
-import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from urllib.parse import urlparse
 
-import httpx
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..data import demo_corpus
 from ..models import (
-    BusinessProfile, IngestionError, Keyword, Lead, LeadSearchMatch, SavedSearch, SearchRun, Source, SuppressionEntry, Tenant, utcnow,
+    BusinessProfile, IngestionError, Keyword, Lead, LeadSearchMatch, SavedSearch, SearchRun, Source, SourceItem, SuppressionEntry, Tenant, utcnow,
 )
 from ..security import encrypt, identifier_hash
 from . import ai_provider, extraction, location, scoring
-
-
-@dataclass
-class SignalItem:
-    ref: str
-    text: str
-    published_at: datetime | None
-    url: str | None = None
-    author_ref: str | None = None
-    signal_type: str = "post"
-    business_contact: dict | None = None
-    volunteered_contact: dict | None = None
-    consent: dict | None = None
-    extra: dict = field(default_factory=dict)
-
-
-class SourceBlocked(Exception):
-    pass
+from .connectors import CONNECTORS, FetchContext, SignalItem, SourceBlocked  # noqa: F401 (re-exported)
 
 
 # ---------------------------------------------------------------- governance
@@ -84,70 +61,25 @@ def refresh_source_state(db: Session, src: Source, now: datetime | None = None) 
 
 # ---------------------------------------------------------------- connectors
 
-def _fetch_demo(src: Source, since: datetime) -> list[SignalItem]:
-    corpus, base = demo_corpus.CORPORA[src.config["corpus"]]
-    anchor = datetime.fromisoformat(src.config["anchor"])
-    items = []
-    for ref, hours, stype, author, text in corpus:
-        pub = anchor - timedelta(hours=hours)
-        if pub < since:
-            continue
-        items.append(SignalItem(ref=ref, text=text, published_at=pub, url=base + ref, author_ref=author, signal_type=stype))
-    return items
-
-
-def _robots_allows(url: str) -> bool:
-    parts = urlparse(url)
-    rp = urllib.robotparser.RobotFileParser()
-    try:
-        r = httpx.get(f"{parts.scheme}://{parts.netloc}/robots.txt", timeout=10)
-        if r.status_code >= 400:
-            return True
-        rp.parse(r.text.splitlines())
-        return rp.can_fetch("LeadIntelBot", url)
-    except httpx.HTTPError:
-        return False
-
-
-def _fetch_rss(src: Source, since: datetime) -> list[SignalItem]:
-    url = src.config.get("url", "")
-    if not url:
-        raise SourceBlocked("No feed URL configured")
-    if not _robots_allows(url):
-        raise SourceBlocked("robots.txt disallows collection - not bypassed")
-    r = httpx.get(url, timeout=15, headers={"User-Agent": "LeadIntelBot/1.0 (+governed collection)"})
-    if r.status_code in (401, 403, 429):
-        raise SourceBlocked(f"Access restricted by source (HTTP {r.status_code}) - collection paused, not bypassed")
-    r.raise_for_status()
-    root = ET.fromstring(r.content)
-    items = []
-    for it in root.iter("item"):
-        title = (it.findtext("title") or "").strip()
-        desc = re.sub(r"<[^>]+>", " ", it.findtext("description") or "").strip()
-        link = it.findtext("link")
-        guid = it.findtext("guid") or link or title
-        items.append(SignalItem(ref=guid[:290], text=(title + ". " + desc).strip(". "), published_at=None, url=link))
-    return items
-
-
-CONNECTORS = {"demo_corpus": _fetch_demo, "rss": _fetch_rss}
-
-
-def fetch_with_retry(src: Source, since: datetime, attempts: int = 3) -> list[SignalItem]:
-    fn = CONNECTORS.get(src.connector)
+def fetch_with_retry(ctx: FetchContext, attempts: int = 3) -> list[SignalItem]:
+    """Transient failures (network errors, 5xx) are retried with backoff; access refusals are not."""
+    fn = CONNECTORS.get(ctx.src.connector)
     if fn is None:
-        raise SourceBlocked(f"Connector '{src.connector}' is push-only (not searchable)")
+        raise SourceBlocked(f"Connector '{ctx.src.connector}' is push-only (not searchable)")
     delay = 0.2
-    for i in range(attempts):
-        try:
-            return fn(src, since)
-        except SourceBlocked:
-            raise
-        except Exception:
-            if i == attempts - 1:
+    try:
+        for i in range(attempts):
+            try:
+                return fn(ctx)
+            except SourceBlocked:
                 raise
-            time.sleep(delay)
-            delay *= 2
+            except Exception:
+                if i == attempts - 1:
+                    raise
+                time.sleep(delay)
+                delay *= 2
+    finally:
+        ctx.close()
     return []
 
 
@@ -321,8 +253,9 @@ def run_search(db: Session, search: SavedSearch, trigger: str = "manual") -> Sea
             source_results.append({"source_id": src.id, "source": src.name, "status": "skipped",
                                    "reason": "Push-only source (enquiry form / licensed upload) - records arrive on submission"})
             continue
+        ctx = FetchContext(src=src, since=since, phrases=include, db=db)
         try:
-            items = fetch_with_retry(src, since)
+            items = fetch_with_retry(ctx)
         except SourceBlocked as exc:
             src.health_status = "blocked"
             src.last_error, src.last_error_at = str(exc), now
@@ -358,9 +291,10 @@ def run_search(db: Session, search: SavedSearch, trigger: str = "manual") -> Sea
         if src.health_status in ("error",):
             src.health_status = "active"
         status = "quota_limited" if quota_hit else "ok"
+        reason = "Daily quota reached - remaining items not collected" if quota_hit else ""
         source_results.append({"source_id": src.id, "source": src.name, "status": status, "fetched": len(items),
-                               "outcomes": counts,
-                               "reason": "Daily quota reached - remaining items not collected" if quota_hit else ""})
+                               "requests": ctx.requests_made, "outcomes": counts,
+                               "reason": "; ".join(x for x in [reason, *ctx.notes] if x)})
 
     run.stats = stats
     run.source_results = source_results
@@ -414,6 +348,9 @@ def purge_expired(db: Session) -> int:
                                                   Lead.deidentified.is_(False))).all():
             deidentify(lead, "[removed under retention policy]")
             n += 1
+        for item in db.scalars(select(SourceItem).where(SourceItem.source_id == src.id,
+                                                        SourceItem.received_at < cutoff)).all():
+            db.delete(item)
     return n
 
 

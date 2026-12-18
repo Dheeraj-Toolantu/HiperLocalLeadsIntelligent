@@ -111,7 +111,28 @@ class Source(Base):
     last_error_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     error_count: Mapped[int] = mapped_column(Integer, default=0)
     config: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Credential (API key / client secret / webhook signing secret) - Fernet-encrypted, never returned by the API
+    secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Hourly request budget window (rate_limit_per_hour)
+    rate_window_start: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    rate_requests: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class SourceItem(Base):
+    """Buffer for items a licensed provider pushes to a signed webhook; read by saved searches."""
+
+    __tablename__ = "source_items"
+    __table_args__ = (UniqueConstraint("source_id", "ref"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("sources.id"), index=True)
+    ref: Mapped[str] = mapped_column(String(300))
+    text: Mapped[str] = mapped_column(Text)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    author_ref: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    signal_type: Mapped[str] = mapped_column(String(30), default="post")
+    received_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
 class SavedSearch(Base):

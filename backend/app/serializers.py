@@ -129,6 +129,7 @@ def lead_dict(lead: Lead, sources: dict[int, Source], users: dict[int, User], de
 
 
 def source_dict(s: Source, include_config: bool = False) -> dict:
+    from .services.connectors import REGISTRY
     from .services.ingestion import source_eligibility
 
     ok, reason = source_eligibility(s)
@@ -143,7 +144,10 @@ def source_dict(s: Source, include_config: bool = False) -> dict:
         "health_status": s.health_status, "last_success_at": iso(s.last_success_at), "last_error": s.last_error,
         "last_error_at": iso(s.last_error_at), "error_count": s.error_count,
         "eligible": ok, "eligibility_reason": reason,
-        "searchable": s.connector in ("demo_corpus", "rss"),
+        "searchable": bool(REGISTRY.get(s.connector) and REGISTRY[s.connector].fetch),
+        "connector_label": REGISTRY[s.connector].label if s.connector in REGISTRY else s.connector,
+        "has_secret": bool(s.secret_enc),
+        "requests_this_hour": s.rate_requests or 0,
     }
     if include_config:
         d["config"] = {k: v for k, v in (s.config or {}).items() if k != "anchor"}

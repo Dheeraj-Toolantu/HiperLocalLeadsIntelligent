@@ -74,7 +74,7 @@ def dashboard(search_id: int | None = None, days: int = 30, user: User = Depends
     src_perf = []
     for sid, s in sources.items():
         sl = [l for l in all_leads if l.source_id == sid]
-        if not sl and s.connector not in ("demo_corpus", "rss"):
+        if not sl and s.connector in ("enquiry_form", "upload"):
             continue
         rev = [l for l in sl if l.review_outcome in ("qualified", "not_relevant")]
         q = sum(1 for l in sl if l.review_outcome == "qualified")

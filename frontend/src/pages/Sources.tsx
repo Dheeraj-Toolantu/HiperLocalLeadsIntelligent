@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, fmtDate } from "../api";
 import { useAuth } from "../auth";
 import { Badge, Notice, titleCase, useAsync } from "../components/ui";
+import { AddSourceForm, SourceSetup } from "../components/SourceForms";
 
 const healthTone = (h: string) => (h === "active" ? "good" : h === "paused" ? "warn" : "bad") as any;
 const permTone = (p: string) => (p === "approved" ? "good" : p === "pending" ? "warn" : "bad") as any;
@@ -15,15 +16,19 @@ export default function SourcesPage() {
   const [licence, setLicence] = useState(false);
   const [uploadRes, setUploadRes] = useState<any>(null);
   const [perm, setPerm] = useState({ permission_status: "approved", legal_review_ref: "", note: "" });
+  const [adding, setAdding] = useState(false);
   const { err, busy, run } = useAsync();
-  const load = () => api("/sources").then((r) => { setSources(r.sources); if (sel) setSel(r.sources.find((s: any) => s.id === sel.id)); });
+  const load = () => api("/sources").then((r) => { setSources(r.sources); setSel((cur: any) => (cur ? r.sources.find((s: any) => s.id === cur.id) || cur : cur)); });
   useEffect(() => { load(); }, []);
   useEffect(() => { if (sel) api(`/sources/${sel.id}/errors`).then((r) => setErrors(r.errors)); }, [sel?.id]);
   const govern = can("sources.manage") || can("sources.review");
 
   return (
     <>
-      <div className="page-head"><div><h1>Source registry &amp; health</h1><div className="muted">Governed inventory of permitted sources: access method, permitted fields, purpose restrictions, retention, rate limits and review dates.</div></div></div>
+      <div className="page-head"><div><h1>Source registry &amp; health</h1><div className="muted">Governed inventory of permitted sources: access method, permitted fields, purpose restrictions, retention, rate limits and review dates.</div></div>
+        {can("sources.manage") && !adding && <button className="btn primary" onClick={() => setAdding(true)}>+ Add source</button>}
+      </div>
+      {adding && <AddSourceForm onCancel={() => setAdding(false)} onDone={(s) => { setAdding(false); load().then(() => setSel(s)); }} />}
       {err && <Notice tone="bad">{err}</Notice>}
       <Notice tone="info">Collection only runs from approved sources within their review date and quota. Revoked permissions, expired reviews, access restrictions and quota limits stop collection — the platform never uses evasion techniques.</Notice>
       <div className="card" style={{ padding: 0 }}>
@@ -32,7 +37,7 @@ export default function SourcesPage() {
           <tbody>
             {sources.map((s) => (
               <tr key={s.id} className={`click ${sel?.id === s.id ? "sel" : ""}`} onClick={() => setSel(s)}>
-                <td><b>{s.name}</b><div className="tiny">{s.access_method}</div></td>
+                <td><b>{s.name}</b><div className="tiny">{s.connector_label}{s.access_method ? ` · ${s.access_method}` : ""}</div></td>
                 <td className="small">{titleCase(s.source_type)}</td>
                 <td><Badge tone={permTone(s.permission_status)}>{s.permission_status}</Badge>{s.review_date && <div className="tiny">review by {fmtDate(s.review_date).slice(0, 11)}</div>}</td>
                 <td><Badge tone={healthTone(s.health_status)}>{s.health_status}</Badge>{!s.eligible && <div className="tiny" style={{ maxWidth: 200 }}>{s.eligibility_reason}</div>}</td>
@@ -61,6 +66,7 @@ export default function SourcesPage() {
               <div>Cost</div><div>${sel.cost_per_1k_items} per 1,000 items</div>
               <div>Eligibility</div><div>{sel.eligible ? <Badge tone="good">Eligible for collection</Badge> : <Badge tone="bad">{sel.eligibility_reason}</Badge>}</div>
             </div>
+            <SourceSetup src={sel} canManage={can("sources.manage")} canTest={govern} onSaved={load} />
             {govern && (
               <div style={{ marginTop: 14 }}>
                 <h3>Operational controls</h3>

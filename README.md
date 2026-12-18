@@ -60,6 +60,28 @@ Public pages (no login): `/enquiry/<tenant-slug>` consented enquiry form and `/o
 | `AI_PROVIDER` | `heuristic` | `anthropic` to use Claude (needs Anthropic credentials) |
 | `ENABLE_SCHEDULER` | `true` | Runs scheduled searches, source health refresh and retention purge |
 
+## Connecting real sources
+
+Sign in as the platform administrator and open **Source registry → + Add source**. Each new source starts as
+**pending**. Fill in the connection, use **Test connection** (a dry run that stores nothing), then record an
+approval with your legal or platform-policy reference. Only then do saved searches collect from it.
+Credentials are stored encrypted and never shown again.
+
+| Connector | What it reads | What you need |
+|---|---|---|
+| RSS / Atom feed | Feeds that publishers offer for automated reading, e.g. [Google Alerts](https://www.google.com/alerts) set to "Deliver to: RSS feed". robots.txt is checked on every run. | Feed URLs (one per line). `{query}` in a URL is replaced by the search phrases. |
+| Reddit (official Data API) | New posts in chosen subreddits that match the search phrases. | A "script" or "web" app at reddit.com/prefs/apps (client ID and secret), a descriptive User-Agent, and Reddit's approval for commercial use. |
+| YouTube comments (Data API v3) | Recent videos for the search phrases and their public top-level comments. | An API key with YouTube Data API v3 enabled in Google Cloud Console. Default quota is 10,000 units a day; one run costs about 100 + 1 per video. |
+| Licensed provider (JSON API) | Any social listening or data provider you hold a licence for. | Endpoint, auth style, and JSON paths for the results list and the ref / text / published_at / url fields. Supports cursor paging. |
+| Provider push (signed webhook) | Items a licensed provider pushes to `POST /api/sources/{id}/webhook`. | A signing secret. Each request carries `X-LeadIntel-Signature: sha256=<HMAC-SHA256 of the raw body>`. |
+
+All connectors share the same limits: an hourly request budget per source, a daily item quota, and a stop
+(not a retry) on HTTP 401, 403 or 429. No connector looks up or guesses anyone's email address or phone
+number. Contact details come only from people who submit the enquiry form with consent.
+
+The database schema gained columns for source credentials and rate windows. A development SQLite database
+created before this change should be recreated with `python -m app.seed --reset`.
+
 ## BRD traceability
 
 | BRD | Where |
@@ -68,7 +90,7 @@ Public pages (no login): `/enquiry/<tenant-slug>` consented enquiry form and `/o
 | FR-002 business profile | Business profile page, `routers/workspace.py` |
 | FR-003–005 AI keywords, controls, negatives | Keyword assistant, `services/keywords.py`, `routers/keywords.py` |
 | FR-006 saved searches, FR-019 scheduling | Saved searches page, `routers/searches.py`, scheduler in `main.py` |
-| FR-007 source governance, FR-024 source health | Sources & health page, `routers/sources.py`, `services/ingestion.py::source_eligibility` |
+| FR-007 source governance, FR-024 source health | Sources & health page, `routers/sources.py`, `services/ingestion.py::source_eligibility`, `services/connectors.py` |
 | FR-008 ingestion metadata, dead-letter | `services/ingestion.py`, `IngestionError` model |
 | FR-009–010 intent + requirement extraction | `services/extraction.py` (budget/timeline only when explicit) |
 | FR-011–013 location extraction, PIN validation, radius | `services/location.py`, `reference/postal.py`, demand map |
@@ -92,6 +114,6 @@ Public pages (no login): `/enquiry/<tenant-slug>` consented enquiry form and `/o
 
 ## Pilot limitations
 
-- All demo businesses, people and posts are **fictional** (`app/data/demo_corpus.py`). Before live use, connect real licensed or permitted sources through the source registry.
+- All demo businesses, people and posts are **fictional** (`app/data/demo_corpus.py`). The Reddit, YouTube, RSS, JSON API and webhook connectors are tested against mocked HTTP responses (`tests/test_connectors.py`); each needs your own credentials and approvals before it returns live data.
 - `reference/postal.py` is a small pilot dataset of Pune localities. Replace it with a licensed postal and geography dataset.
 - Radius search uses haversine over locality centroids. PostGIS, and a Celery or RQ worker in place of the in-process scheduler, are the scale-up path.
