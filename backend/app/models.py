@@ -116,6 +116,8 @@ class Source(Base):
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     # What the source feeds: "signals" (demand posts -> leads) or "tenders" (public procurement notices)
     content_kind: Mapped[str] = mapped_column(String(20), default="signals")
+    # Set for a workspace's own channels (e.g. its Facebook Page): only that workspace may use or see the source
+    owner_tenant_id: Mapped[int | None] = mapped_column(ForeignKey("tenants.id"), nullable=True, index=True)
     # Credential (API key / client secret / webhook signing secret) - Fernet-encrypted, never returned by the API
     secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Hourly request budget window (rate_limit_per_hour)

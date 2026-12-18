@@ -61,6 +61,9 @@ export function AddSourceForm({ onDone, onCancel }: { onDone: (s: any) => void; 
   const [secret, setSecret] = useState("");
   const [fields, setFields] = useState<string[]>([]);
   const [kind, setKind] = useState("signals");
+  const [tenants, setTenants] = useState<any[]>([]);
+  const [ownerTenant, setOwnerTenant] = useState("");
+  useEffect(() => { api("/admin/overview").then((r) => setTenants(r.tenants)).catch(() => setTenants([])); }, []);
   const { err, busy, run } = useAsync();
   const tenderCapable = ["rss", "json_api", "webhook"].includes(key);
   useEffect(() => {
@@ -83,6 +86,15 @@ export function AddSourceForm({ onDone, onCancel }: { onDone: (s: any) => void; 
           <span className="tiny">{spec.description}</span>
         </label>
         <label className="field"><span>Name *</span><input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+        {key === "meta_graph" && (
+          <label className="field"><span>Owning workspace *</span>
+            <select value={ownerTenant} onChange={(e) => setOwnerTenant(e.target.value)}>
+              <option value="">Choose…</option>
+              {tenants.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+            <span className="tiny">Only this workspace can use or see this Page's comments.</span>
+          </label>
+        )}
         {tenderCapable && (
           <label className="field"><span>Used for</span>
             <select value={kind} onChange={(e) => setKind(e.target.value)}>
@@ -116,8 +128,8 @@ export function AddSourceForm({ onDone, onCancel }: { onDone: (s: any) => void; 
         ))}
       </div>
       <div className="row" style={{ marginTop: 12 }}>
-        <button className="btn primary" disabled={busy || !f.name || (spec.needs_secret && !secret)} onClick={() => run(async () => {
-          onDone(await api("/sources", { body: { ...f, connector: key, config: cfg, secret, permitted_fields: fields, content_kind: tenderCapable ? kind : "signals" } }));
+        <button className="btn primary" disabled={busy || !f.name || (spec.needs_secret && !secret) || (key === "meta_graph" && !ownerTenant)} onClick={() => run(async () => {
+          onDone(await api("/sources", { body: { ...f, connector: key, config: cfg, secret, permitted_fields: fields, content_kind: tenderCapable ? kind : "signals", owner_tenant_id: ownerTenant ? +ownerTenant : null } }));
         })}>Create source (pending)</button>
         <button className="btn" onClick={onCancel}>Cancel</button>
       </div>

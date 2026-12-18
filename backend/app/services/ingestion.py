@@ -185,6 +185,13 @@ def process_item(db: Session, tenant: Tenant, src: Source, item: SignalItem, sea
             break
 
     sc = scoring.score_lead(ex, loc, item.published_at, now, related, tenant.scoring_weights)
+    extra = item.extra or {}
+    if extra.get("channel") or extra.get("post_context"):
+        # Context for comments: which channel, and the post they reply to (not part of the evidence quote)
+        ex["extraction"] = {**(ex.get("extraction") or {}),
+                            "source_context": {"channel": extra.get("channel"),
+                                               "post": extra.get("post_context") or None,
+                                               "own_channel": bool(extra.get("own_channel"))}}
 
     lead = Lead(
         tenant_id=tenant.id, search_id=search_id, source_id=src.id, source_ref=item.ref, source_url=url,
@@ -244,6 +251,8 @@ def run_search(db: Session, search: SavedSearch, trigger: str = "manual") -> Sea
         src = db.get(Source, sid)
         if src is None:
             continue
+        if src.owner_tenant_id is not None and src.owner_tenant_id != tenant.id:
+            continue  # another workspace's own channel - never collected for this workspace
         refresh_source_state(db, src, now)
         ok, reason = source_eligibility(src, now)
         if not ok:
@@ -283,7 +292,9 @@ def run_search(db: Session, search: SavedSearch, trigger: str = "manual") -> Sea
                 break
             src.quota_used_today += 1
             try:
-                outcome, _ = process_item(db, tenant, src, item, search, include, negative, offerings, now)
+                # Comments on the workspace's own posts are relevant by context ("price?", "do you work in Baner?")
+                outcome, _ = process_item(db, tenant, src, item, search, include, negative, offerings, now,
+                                          always_relevant=bool((item.extra or {}).get("own_channel")))
             except Exception as exc:  # dead-letter the item, keep going
                 db.add(IngestionError(source_id=src.id, tenant_id=tenant.id, run_id=run.id, item_ref=item.ref,
                                       error=f"{type(exc).__name__}: {exc}"[:500]))
